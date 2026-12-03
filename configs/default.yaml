@@ -1,0 +1,14 @@
+seed: 42
+arch: densenet121          # densenet121 | vit   (for vit try: --lr 1e-4)
+img_size: 224              # 320 gives better small-finding detection if GPU memory allows
+batch_size: 32
+epochs: 15
+lr: 3.0e-4
+weight_decay: 1.0e-4
+num_workers: 4
+patience: 4
+focal_gamma: 0.0           # >0 enables focal loss on top of pos_weight
+pos_weight_max: 20
+max_images_per_source: 30000   # cap NIH/CheXpert so TB datasets are not drowned out; null = no cap
+manifest: data/manifests/internal.csv
+out_dir: runs

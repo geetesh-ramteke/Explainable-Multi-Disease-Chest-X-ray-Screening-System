@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chest X-ray screening</title>
+<style>
+  :root{
+    --bg:#0e1419; --panel:#161e26; --line:#26323d; --text:#e4ebf0; --muted:#8c9aa6;
+    --pos:#e5566d; --neg:#4fae8c; --unc:#e3b341; --focus:#6cb6d9;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+  main{max-width:1040px;margin:0 auto;padding:32px 20px 64px}
+  h1{font-size:1.6rem;font-weight:650;margin:0 0 4px;letter-spacing:-.01em}
+  .sub{color:var(--muted);margin:0 0 24px;max-width:60ch}
+  .layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px}
+  @media(max-width:760px){.layout{grid-template-columns:1fr}}
+  .viewer{background:#000;border:1px solid var(--line);border-radius:6px;aspect-ratio:1;display:grid;place-items:center;overflow:hidden;position:relative}
+  .viewer img{width:100%;height:100%;object-fit:contain;display:block}
+  #drop{cursor:pointer;color:var(--muted);text-align:center;padding:24px;width:100%;height:100%;display:grid;place-items:center;border:0;background:none;font:inherit}
+  #drop:hover,#drop:focus-visible,.viewer.over{outline:2px dashed var(--focus);outline-offset:-10px;color:var(--text)}
+  .toggle{display:flex;gap:6px;margin:10px 0 0;flex-wrap:wrap}
+  .toggle button{background:none;border:1px solid var(--line);color:var(--muted);border-radius:4px;padding:5px 10px;font:inherit;font-size:.85rem;cursor:pointer}
+  .toggle button[aria-pressed=true]{color:var(--text);border-color:var(--focus)}
+  .banner{border-left:4px solid var(--unc);background:#2a2412;padding:10px 14px;margin:0 0 14px;border-radius:0 4px 4px 0}
+  .banner.ok{border-color:var(--neg);background:#12261f}
+  .row{padding:14px 0;border-bottom:1px solid var(--line)}
+  .row:first-of-type{padding-top:0}
+  .row button.name{all:unset;cursor:pointer;display:flex;justify-content:space-between;align-items:baseline;width:100%}
+  .row button.name:focus-visible{outline:2px solid var(--focus);outline-offset:3px}
+  .name b{font-weight:600}
+  .tag{font-size:.85rem;font-weight:600}
+  .positive{color:var(--pos)} .negative{color:var(--neg)} .uncertain{color:var(--unc)}
+  .bar{position:relative;height:8px;background:var(--panel);border:1px solid var(--line);border-radius:4px;margin:8px 0 4px}
+  .bar i{position:absolute;inset:0 auto 0 0;border-radius:3px;background:currentColor}
+  .bar u{position:absolute;top:-4px;bottom:-4px;width:2px;background:var(--text);opacity:.8}
+  .meta{color:var(--muted);font-size:.82rem}
+  .note{color:var(--muted);font-size:.82rem;margin-top:22px;max-width:70ch}
+  .err{color:var(--pos)}
+  @media (prefers-reduced-motion:no-preference){.bar i{transition:width .5s ease}}
+</style>
+</head>
+<body>
+<main>
+  <h1>Chest X-ray screening</h1>
+  <p class="sub">Upload a frontal chest X-ray. The model estimates pneumonia, tuberculosis, pleural effusion and cardiomegaly, and shows where it looked.</p>
+  <div class="layout">
+    <section>
+      <div class="viewer" id="viewer">
+        <button id="drop" type="button">Drop an X-ray here, or click to choose a PNG, JPG or DICOM file</button>
+        <img id="img" alt="Chest X-ray with heatmap" hidden>
+      </div>
+      <input id="file" type="file" accept="image/*,.dcm,.dicom" hidden>
+      <div class="toggle" id="toggle" hidden></div>
+    </section>
+    <section id="results" aria-live="polite"></section>
+  </div>
+  <p class="note" id="disclaimer">Research prototype. Not a medical device and not a diagnosis. A clinician must review every image.</p>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let data = null, active = 0, showMap = true;
+
+$('drop').onclick = () => $('file').click();
+$('file').onchange = e => e.target.files[0] && run(e.target.files[0]);
+const v = $('viewer');
+v.ondragover = e => { e.preventDefault(); v.classList.add('over'); };
+v.ondragleave = () => v.classList.remove('over');
+v.ondrop = e => { e.preventDefault(); v.classList.remove('over'); e.dataTransfer.files[0] && run(e.dataTransfer.files[0]); };
+
+async function run(file) {
+  $('results').innerHTML = '<p class="meta">Analyzing…</p>';
+  const fd = new FormData(); fd.append('file', file);
+  try {
+    const r = await fetch('/predict', {method: 'POST', body: fd});
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.detail || 'Request failed');
+    data = j; active = 0; showMap = true; render();
+  } catch (err) {
+    $('results').innerHTML = `<p class="err">${err.message}</p>`;
+  }
+}
+
+function render() {
+  const preds = data.predictions;
+  const flagged = preds.filter(p => p.status === 'uncertain').map(p => p.disease);
+  let html = '';
+  if (!data.calibrated) html += '<div class="banner">This model has no calibration file, so every result needs review.</div>';
+  else if (data.needs_review) html += `<div class="banner"><b>Uncertain, needs review.</b> Low confidence for ${flagged.join(', ')}.</div>`;
+  else html += '<div class="banner ok">No low-confidence results. A clinician still needs to review the image.</div>';
+
+  preds.forEach((p, i) => {
+    const label = {positive: 'Likely present', negative: 'Likely absent', uncertain: 'Uncertain, needs review'}[p.status];
+    html += `<div class="row ${p.status}">
+      <button class="name" data-i="${i}" aria-pressed="${i === active}">
+        <b style="color:var(--text)">${p.disease}</b><span class="tag">${label}</span></button>
+      <div class="bar"><i style="width:${(p.probability * 100).toFixed(1)}%"></i><u style="left:${(p.threshold * 100).toFixed(1)}%" title="decision threshold"></u></div>
+      <div class="meta">${(p.probability * 100).toFixed(1)}% calibrated probability, threshold ${(p.threshold * 100).toFixed(0)}%</div></div>`;
+  });
+  $('results').innerHTML = html;
+  document.querySelectorAll('.name').forEach(b => b.onclick = () => { active = +b.dataset.i; showMap = true; render(); });
+
+  $('img').hidden = false; $('drop').hidden = true;
+  $('img').src = showMap ? preds[active].heatmap : data.image;
+  const t = $('toggle'); t.hidden = false;
+  t.innerHTML = `<button aria-pressed="${showMap}" id="b1">Heatmap: ${preds[active].disease}</button>
+                 <button aria-pressed="${!showMap}" id="b2">Original</button>
+                 <button id="b3">New image</button>`;
+  $('b1').onclick = () => { showMap = true; render(); };
+  $('b2').onclick = () => { showMap = false; render(); };
+  $('b3').onclick = () => $('file').click();
+  $('disclaimer').textContent = data.disclaimer;
+}
+</script>
+</body>
+</html>
